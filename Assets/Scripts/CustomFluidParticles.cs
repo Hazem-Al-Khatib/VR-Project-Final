@@ -15,6 +15,10 @@ public class CustomFluidParticles : MonoBehaviour
     public float bucketTopY = 1f;
     public Vector3 holeLocalPos = new Vector3(0f, -0.45f, 0f);
 
+    [Header("Aerodynamics (Projectile Settings)")]
+    [Tooltip("معامل سحب ومقاومة الهواء - زيادة القيمة تزيد من تشتت الرذاذ أفقياً")]
+    public float airDragCoefficient = 0.15f;
+
     private float logTimer = 0f;
     private struct PaintParticle
     {
@@ -26,32 +30,38 @@ public class CustomFluidParticles : MonoBehaviour
     private List<PaintParticle> particles = new List<PaintParticle>();
     private Matrix4x4[] renderMatrices;
 
+    // متغيرات لحساب سرعة الدلو اللحظية ديناميكياً في الفراغ
+    private Vector3 lastBucketPosition;
+    private Vector3 bucketVelocity;
+
     void Start()
     {
-    bucketFloorY += particleRadius; // Ensure particles start above the floor
-    renderMatrices = new Matrix4x4[maxParticles];
+        bucketFloorY += particleRadius; // Ensure particles start above the floor
+        renderMatrices = new Matrix4x4[maxParticles];
 
-    // Calculate maximum fluid height range based on your configuration parameters
-    float targetFluidHeightRange = 0.6f; // The vertical thickness of the initial fluid column
+        // تهيئة الموقع الابتدائي للدلو لحساب السرعة في أول إطار
+        lastBucketPosition = transform.position;
 
-    for (int i = 0; i < maxParticles; i++)
-    {
-        PaintParticle p = new PaintParticle();
-        
-        // 1. Distribute across circular area radius smoothly
-        Vector2 randomCircle = Random.insideUnitCircle * (innerRadius - particleRadius);
-        
-        // 2. Fixed Float Division: Linearly stack particle positions evenly from 0.0 to 1.0
-        float heightFactor = (float)i / (maxParticles - 1); 
-        float yPos = bucketFloorY + (heightFactor * targetFluidHeightRange); 
+        // Calculate maximum fluid height range based on your configuration parameters
+        float targetFluidHeightRange = 0.6f; // The vertical thickness of the initial fluid column
 
-        p.position = new Vector3(randomCircle.x, yPos, randomCircle.y);
-        p.velocity = Vector3.zero;
-        p.isLeaked = false;
-        particles.Add(p);
+        for (int i = 0; i < maxParticles; i++)
+        {
+            PaintParticle p = new PaintParticle();
+            
+            // 1. Distribute across circular area radius smoothly
+            Vector2 randomCircle = Random.insideUnitCircle * (innerRadius - particleRadius);
+            
+            // 2. Fixed Float Division: Linearly stack particle positions evenly from 0.0 to 1.0
+            float heightFactor = (float)i / (maxParticles - 1); 
+            float yPos = bucketFloorY + (heightFactor * targetFluidHeightRange); 
+
+            p.position = new Vector3(randomCircle.x, yPos, randomCircle.y);
+            p.velocity = Vector3.zero;
+            p.isLeaked = false;
+            particles.Add(p);
+        }
     }
-}
-
 
     void FixedUpdate()
     {
@@ -61,6 +71,14 @@ public class CustomFluidParticles : MonoBehaviour
         float staticDensity = 4.0f;
         float viscosity = 12.0f; 
 
+        // 1. حساب سرعة الدلو الحالية في الفراغ ثلاثي الأبعاد بناءً على الإطار السابق
+        if (dt > 0f)
+        {
+            bucketVelocity = (transform.position - lastBucketPosition) / dt;
+            lastBucketPosition = transform.position;
+        }
+
+        // 2. تحديث جسيمات السائل بالكامل
         for (int i = 0; i < particles.Count; i++)
         {
             PaintParticle p = particles[i];
@@ -116,20 +134,35 @@ public class CustomFluidParticles : MonoBehaviour
                     p.velocity *= 0.95f; 
                 }
 
+                // لحظة خروج الجسيم من فتحة الدلو وتحوله إلى مقذوف حقيقي
                 if (Vector3.Distance(p.position, holeLocalPos) < 0.4f)
                 {
+                    // أ: تحويل موقع الجسيم من الإحداثيات المحلية للدلو إلى إحداثيات العالم الحقيقي (3D World Space)
                     p.position = transform.TransformPoint(p.position);
-                    p.velocity = transform.TransformDirection(Vector3.down * 2f);
+
+                    // ب: تطبيق القصور الذاتي (Inertia) -> الجسيم يرث سرعة الدلو اللحظية الكاملة 
+                    // مع إضافة سرعة تدفق عمودية خفيفة لأسفل منبعثة من ضغط الفتحة
+                    p.velocity = bucketVelocity + transform.TransformDirection(Vector3.down * 2f);
+                    
                     p.isLeaked = true;
                 }
             }
             else
             {
-                p.velocity += gravity * dt;
+                // ---- قسم المقذوف الديناميكي الهوائي (في الهواء الحر) ----
+                
+                // حساب قوة السحب ومقاومة الهواء (Air Drag Force = -v * c)
+                // هذه القوة تعمل دائماً عكس اتجاه حركة الجسيم لتبطئ حركته الأفقية وتشتت الرذاذ
+                Vector3 airDragForce = -p.velocity * airDragCoefficient;
+
+                // تحديث سرعة المقذوف بناءً على مركبتي الجاذبية لأسفل ومقاومة الهواء
+                p.velocity += (gravity + airDragForce) * dt;
                 p.position += p.velocity * dt;
 
+                // شرط الارتطام باللوحة عند المستوى الصفر
                 if (p.position.y < 0f)
                 {
+                    // هنا مستقبلاً يتم إرسال إحداثيات الاصطدام (p.position) إلى كود التلوين والبكسلات
                     particles.RemoveAt(i);
                     i--;
                     continue;
@@ -149,12 +182,8 @@ public class CustomFluidParticles : MonoBehaviour
             renderMatrices[i] = Matrix4x4.TRS(worldPos, Quaternion.identity, Vector3.one * particleRadius);
         }
 
+        // تم تنظيف الاستدعاء المكرر لـ Graphics.DrawMeshInstanced للحفاظ على الأداء (FPS)
         if (particles.Count > 0)
-        {
-            Graphics.DrawMeshInstanced(particleMesh, 0, paintMaterial, renderMatrices, particles.Count);
-        }
-
-        if (renderMatrices.Length > 0)
         {
             Graphics.DrawMeshInstanced(particleMesh, 0, paintMaterial, renderMatrices, particles.Count);
         }
