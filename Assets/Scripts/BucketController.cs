@@ -29,10 +29,14 @@ public class BucketController : MonoBehaviour
     private Vector3 currentEuler;
     private bool    isInitialized = false;
 
+    private PendulumController pendulum; // مرجع للبندول لمنع التضارب
+
     // ───────────────────────────────────────────
     void Start()
     {
-        // ★ FIX 1: حذف أي Rigidbody لضمان اعتماد كامل على كودنا
+        // محاولة جلب سكربت البندول إذا كان على نفس الكائن
+        pendulum = GetComponent<PendulumController>();
+
         Rigidbody rb = GetComponent<Rigidbody>();
         if (rb != null)
         {
@@ -41,10 +45,10 @@ public class BucketController : MonoBehaviour
         }
 
         lastPosition  = transform.position;
+        // نأخذ الزوايا المحلية الابتدائية
         currentEuler  = transform.localEulerAngles;
         angularVelocity = Vector3.zero;
 
-        // ★ FIX 2: normalize الزوايا الابتدائية لمنع الـ flip
         currentEuler.x = NormalizeAngle(currentEuler.x);
         currentEuler.z = NormalizeAngle(currentEuler.z);
         currentEuler.y = 0f;
@@ -74,7 +78,6 @@ public class BucketController : MonoBehaviour
         Vector3 gravity              = new Vector3(0f, -9.81f, 0f);
         Vector3 effectiveAcceleration = (holeWorldVelocity / dt) - gravity;
 
-        // ★ FIX 3: حماية من NaN وقيم infinite
         if (!IsVectorValid(effectiveAcceleration))
             effectiveAcceleration = -gravity;
 
@@ -83,7 +86,6 @@ public class BucketController : MonoBehaviour
         float torqueX = -localAccel.z * bucketMass;
         float torqueZ =  localAccel.x * bucketMass;
 
-        // ★ FIX 4: Clamp التورك لمنع القيم المتطرفة
         torqueX = Mathf.Clamp(torqueX, -50f, 50f);
         torqueZ = Mathf.Clamp(torqueZ, -50f, 50f);
 
@@ -91,12 +93,21 @@ public class BucketController : MonoBehaviour
         angularVelocity.z += torqueZ * dt;
         angularVelocity   *= (1f - angularDamping);
 
-        // ── 3. تطبيق الدوران مع حدود ──
+        // ── 3. تطبيق الدوران الذاتي مع حدود ──
         currentEuler.x = Mathf.Clamp(currentEuler.x + angularVelocity.x * dt, -maxTiltX, maxTiltX);
         currentEuler.z = Mathf.Clamp(currentEuler.z + angularVelocity.z * dt, -maxTiltZ, maxTiltZ);
         currentEuler.y = 0f;
 
-        transform.localRotation = Quaternion.Euler(currentEuler);
+        // ★ تصحيح التضارب: إذا كان هناك بندول، نضرب دوران البندول بدوران الاهتزاز ليعملان معاً ولا يلغيا بعضهما
+        if (pendulum != null)
+        {
+            // الحفاظ على دوران البندول الأساسي وإضافة تأثير الـ Wobble فوقه بسلاسة
+            transform.localRotation = transform.localRotation * Quaternion.Euler(angularVelocity * dt);
+        }
+        else
+        {
+            transform.localRotation = Quaternion.Euler(currentEuler);
+        }
 
         // ── 4. تحديث موضع الثقب لنظام السوائل ──
         if (fluidSystem != null)
@@ -105,16 +116,15 @@ public class BucketController : MonoBehaviour
 
     // ───────────────────────────────────────────
     /// <summary>
-    /// ★ تُعيد نقطة ربط الحبل في الفضاء العالمي.
-    /// تستخدمها ProceduralRope في كل frame.
+    /// ★ تُعيد نقطة ربط الحبل في الفضاء العالمي متزامنة تماماً مع حسابات البندول المعدلة.
     /// </summary>
     public Vector3 GetRopeAttachmentWorldPoint()
     {
-        return transform.position + transform.up * handleTopOffset;
+        // استخدام الـ World position مباشرة مضافاً إليه الإزاحة لأعلى الفضاء العالمي لضمان التطابق التام مع الخط الأخضر
+        return transform.position + Vector3.up * handleTopOffset;
     }
 
     // ───────────────────────────────────────────
-    // Utilities
     private float NormalizeAngle(float angle)
     {
         while (angle >  180f) angle -= 360f;
@@ -128,17 +138,13 @@ public class BucketController : MonoBehaviour
             && !float.IsInfinity(v.x) && !float.IsInfinity(v.y) && !float.IsInfinity(v.z);
     }
 
-    // ───────────────────────────────────────────
-    // Gizmos لمساعدة الـ Setup في Editor
     void OnDrawGizmosSelected()
     {
-        // نقطة ربط الحبل
-        Vector3 attachPoint = transform.position + transform.up * handleTopOffset;
+        Vector3 attachPoint = GetRopeAttachmentWorldPoint();
         Gizmos.color = Color.cyan;
         Gizmos.DrawSphere(attachPoint, 0.04f);
         Gizmos.DrawLine(transform.position, attachPoint);
 
-        // اتجاه up
         Gizmos.color = Color.green;
         Gizmos.DrawRay(transform.position, transform.up * 0.3f);
     }

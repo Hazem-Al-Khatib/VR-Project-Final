@@ -2,44 +2,87 @@ using UnityEngine;
 
 public class PendulumController : MonoBehaviour
 {
-    [Header("Pendulum Parameters")]
-    public Transform pivot;
-    public float length = 2f;
+    [Header("── Pendulum Core Parameters ──")]
+    public Transform pivot; 
+    public float length = 15f;
+    [Tooltip("الكتلة الحالية للسطل - تقل تدريجياً مع تفريغ الدهان")]
     public float mass = 1f;
-    public float damping = 0.01f;
+    [Range(0f, 5f)] public float damping = 0.05f; // مقاومة الهواء للحركة الاهتزازية
     public float gravity = 9.81f;
 
-    [Header("Initial State (Radians)")]
-    public float theta = 0.5f;
-    public float phi = 0f;
-    private float omegaTheta = 0f;
-    private float omegaPhi = 0f;
+    [Header("── Initial State (الزوايا البدئية) ──")]
+    [Tooltip("زاوية الميل العمودي الابتدائية بالراديان (ينصح بقيم بين 0.2 و 0.6)")]
+    public float theta = 0.4f; 
+    [Tooltip("زاوية الدوران الجانبي الابتدائية بالراديان")]
+    public float phi = 0.4f;     
 
-    [Header("Hole Local Position")]
-    [Tooltip("Y = -1.0 تضع الفتحة في القاعدة السفلية دائماً")]
-    public Vector3 holeLocalPos = new Vector3(0f, -1.0f, 0f);
+    [Header("── Lissajous Adjustment ──")]
+    [Tooltip("فرق التردد الطفيف بين المحورين لصنع تأثير الالتفاف والتداخل")]
+    [Range(0.8f, 1.2f)] public float frequencyScaleZ = 0.96f; 
 
-    [Header("Debug Options")]
+    [Header("── Rope Anchor Offset ──")]
+    public float handleTopOffset = 0.4f;
+
+    [Header("── Hole Local Position ──")]
+    public Vector3 holeLocalPos = new Vector3(0f, -1f, 0f);
+
+    [Header("── دوران السطل حول نفسه (Torsional Pendulum) ──")]
+    public bool enableTorsion = true;
+    [Tooltip("سرعة البرم المغزلي البدئية حول نفسه عند دالة Start - ارفعها ليدور بقوة في البداية")]
+    public float initialTorsionSpin = 15f; 
+    [Tooltip("صلابة الحبل ضد الالتواء - القيم الأعلى تعيد السطل لاتجاهه بسرعة أكبر")]
+    public float torsionStiffness = 5f;
+    [Tooltip("مخمد البرم - ارفعه ليختفي الدوران المغزلي بسرعة بمرور الوقت")]
+    public float torsionDamping = 0.5f;
+    [Tooltip("عزم القصور الذاتي لبرم السطل")]
+    public float torsionalInertia = 0.2f;
+
+    [Header("── Debug Options ──")]
     public bool drawDebugRays = true;
-    public bool logOnSuddenMove = true;
-    public float suddenMoveThreshold = 2.0f;
 
-    [HideInInspector] public Vector3 holeWorldPos;
-    [HideInInspector] public Vector3 holeWorldVelocity;
+    // المتغيرات المطلوبة للأنظمة الأخرى (مثل PaintEmitter)
+    public Vector3 holeWorldPos 
+    {
+        get { return transform.TransformPoint(holeLocalPos); }
+    }
+    public Vector3 holeWorldVelocity { get; private set; }
 
-    private Vector3 prevHoleWorldPos;
-    private Vector3 prevHoleWorldVelocity;
-    private float velocitySmoothing = 0.5f;
+    // متغيرات الفتل الداخلية
+    private float torsionAngle = 0f;           
+    private float torsionAngularVelocity = 0f;  
+    private Vector3 lastHolePosition;
+
+    private float amplitudeX;
+    private float amplitudeZ;
 
     void Start()
     {
-        if (pivot == null && transform.parent != null) pivot = transform.parent;
+        if (pivot == null)
+        {
+            Debug.LogError("[PendulumController] الرجاء تحديد الـ Pivot في المفتش!", this);
+            enabled = false;
+            return;
+        }
+
+        // تصفير الزاوية البدئية
+        torsionAngle = 0f;
         
-        // تحديث الموضع الأولي قبل تسجيل أول حركة
-        UpdateTransformFromAngles();
+        // ★ حقن سرعة البرم الابتدائية مباشرة عند تشغيل اللعبة ليبرم السطل حول نفسه فوراً
+        torsionAngularVelocity = initialTorsionSpin;
+
+        // حساب السعة الفيزيائية الصحيحة r = L * sin(theta)
+        float calculatedRadius = length * Mathf.Sin(theta);
         
-        prevHoleWorldPos = GetHoleWorldPos();
-        prevHoleWorldVelocity = Vector3.zero;
+        // توزيع السعات بناءً على زاوية phi البدئية
+        amplitudeX = calculatedRadius * Mathf.Abs(Mathf.Cos(phi));
+        amplitudeZ = calculatedRadius * Mathf.Abs(Mathf.Sin(phi));
+
+        if (amplitudeX < 0.01f) amplitudeX = calculatedRadius * 0.5f;
+        if (amplitudeZ < 0.01f) amplitudeZ = calculatedRadius * 0.5f;
+
+        UpdatePendulumPosition(0f);
+        lastHolePosition = holeWorldPos;
+        holeWorldVelocity = Vector3.zero;
     }
 
     void FixedUpdate()
@@ -47,203 +90,97 @@ public class PendulumController : MonoBehaviour
         float dt = Time.fixedDeltaTime;
         if (dt <= 0f) return;
 
-        // معادلات الحركة الفيزيائية
-        float alphaTheta = -(damping / mass) * omegaTheta - (gravity / length) * Mathf.Sin(theta);
-        float alphaPhi = -(damping / mass) * omegaPhi;
+        // حساب التخميد الفعلي المتأثر بالكتلة الحالية ومقاومة الهواء
+        float effectiveDamping = (mass > 0.01f) ? (damping / mass) : damping;
 
-        omegaTheta += alphaTheta * dt;
-        theta += omegaTheta * dt;
+        // 1. تحديث موضع السطل الاهتزازي (مسار ليساجو)
+        UpdatePendulumPosition(effectiveDamping);
 
-        omegaPhi += alphaPhi * dt;
-        phi += omegaPhi * dt;
-
-        // تحديث الموقع والدوران
-        UpdateTransformFromAngles();
-
-        // حساب السرعة والموضع العالمي للفتحة
-        holeWorldPos = GetHoleWorldPos();
-        Vector3 rawVel = (holeWorldPos - prevHoleWorldPos) / dt;
-        holeWorldVelocity = Vector3.Lerp(rawVel, prevHoleWorldVelocity, velocitySmoothing);
-
-        if (logOnSuddenMove)
+        // 2. محاكاة حركة فتل وبرم السطل حول نفسه (Local Y-Axis)
+        if (enableTorsion)
         {
-            float dv = (holeWorldVelocity - prevHoleWorldVelocity).magnitude;
-            if (dv / dt > suddenMoveThreshold)
-            {
-                Debug.Log($"[Pendulum] Sudden accel: {dv / dt:F2} m/s^2");
-            }
+            // عزم دوران خارجي بسيط ناتج عن الحركة الاهتزازية ليبقى هناك تفاعل مستمر
+            float movementDelta = Mathf.Sin(Time.time * 2f); 
+            float externalTorque = movementDelta * 0.1f;
+
+            // معادلة الحركة لنواس الفتل الاهتزازي المتخامد
+            float restoringTorque = -torsionStiffness * torsionAngle;
+            float dampingTorque = -torsionDamping * torsionAngularVelocity;
+            float totalTorque = restoringTorque + dampingTorque + externalTorque;
+
+            float torsionalAlpha = totalTorque / torsionalInertia;
+
+            // تكامل الحركة الفيزيائية
+            torsionAngularVelocity += torsionalAlpha * dt;
+            torsionAngle += torsionAngularVelocity * dt;
+        }
+        else
+        {
+            torsionAngle = 0f;
+            torsionAngularVelocity = 0f;
         }
 
-        prevHoleWorldPos = holeWorldPos;
-        prevHoleWorldVelocity = holeWorldVelocity;
+        // 3. تطبيق الدورانات مدمجة
+        Vector3 ropeDirection = (transform.position - pivot.position).normalized;
+        Quaternion baseRotation = Quaternion.FromToRotation(Vector3.up, -ropeDirection);
+        
+        // تطبيق البرم الصريح حول المحور العمودي المحلي (Local Y-Axis)
+        Quaternion torsionRotation = Quaternion.AngleAxis(torsionAngle * Mathf.Rad2Deg, Vector3.up);
+
+        transform.rotation = baseRotation * torsionRotation;
+
+        // 4. حساب سرعة الثقب
+        Vector3 currentHolePos = holeWorldPos;
+        holeWorldVelocity = (currentHolePos - lastHolePosition) / dt;
+        lastHolePosition = currentHolePos;
     }
 
-    void UpdateTransformFromAngles()
+    private void UpdatePendulumPosition(float effectiveDamping)
     {
-        Vector3 pivotPos = (pivot != null) ? pivot.position : Vector3.zero;
+        float baseOmega = Mathf.Sqrt(gravity / length);
 
-        // حساب الموقع الجديد بناءً على الزوايا
-        Vector3 localPos = new Vector3(
-            length * Mathf.Sin(theta) * Mathf.Cos(phi),
-            -length * Mathf.Cos(theta),
-            length * Mathf.Sin(theta) * Mathf.Sin(phi)
-        );
+        float omegaX = baseOmega;
+        float omegaZ = baseOmega * frequencyScaleZ;
 
-        transform.position = pivotPos + localPos;
+        float factor = Mathf.Exp(-effectiveDamping * Time.time);
 
-        // --- التعديل الجوهري هنا ---
-        // نحسب الاتجاه من الـ Pivot إلى الدلو (اتجاه الخيط)
-        Vector3 directionFromPivot = transform.position - pivotPos;
+        float x = amplitudeX * Mathf.Sin(omegaX * Time.time) * factor;
+        float z = amplitudeZ * Mathf.Cos(omegaZ * Time.time) * factor;
 
-        if (directionFromPivot.sqrMagnitude > 1e-6f)
+        float horizontalSq = (x * x) + (z * z);
+        float lengthSq = length * length;
+
+        float y;
+        if (horizontalSq < lengthSq)
         {
-            // نجعل محور الدلو السفلي (Vector3.down) يشير دائماً في اتجاه تمدد الخيط
-            // هذا يمنع الدوران المفاجئ بـ 180 درجة ويحافظ على استقامة الدلو مع الخيط
-            transform.rotation = Quaternion.FromToRotation(Vector3.down, directionFromPivot.normalized);
+            y = -Mathf.Sqrt(lengthSq - horizontalSq);
         }
+        else
+        {
+            float scale = Mathf.Sqrt(lengthSq / (horizontalSq + 0.001f)) * 0.95f;
+            x *= scale;
+            z *= scale;
+            y = -Mathf.Sqrt(lengthSq - (x * x) - (z * z));
+        }
+
+        transform.position = pivot.position + new Vector3(x, y, z);
     }
 
-    public Vector3 GetHoleWorldPos()
+    public Vector3 GetRopeAttachmentWorldPoint()
     {
-        return transform.TransformPoint(holeLocalPos);
+        return transform.position + transform.up * handleTopOffset;
     }
 
     void OnDrawGizmos()
     {
-        if (!drawDebugRays) return;
-        
-        // رسم السلك
-        Gizmos.color = Color.green;
-        Gizmos.DrawLine(transform.position, (pivot != null) ? pivot.position : Vector3.zero);
-        
-        // رسم الفتحة (النقطة الصفراء)
-        Vector3 hPos = GetHoleWorldPos();
-        Gizmos.color = Color.yellow;
-        Gizmos.DrawSphere(hPos, 0.08f);
-        
-        // رسم شعاع السرعة (الأحمر)
-        Gizmos.color = Color.red;
-        Gizmos.DrawRay(hPos, holeWorldVelocity * 0.2f);
+        if (pivot != null && drawDebugRays)
+        {
+            Gizmos.color = Color.green;
+            Gizmos.DrawLine(pivot.position, transform.position);
+            Gizmos.color = Color.red;
+            Gizmos.DrawWireSphere(GetRopeAttachmentWorldPoint(), 0.05f);
+            Gizmos.color = Color.blue;
+            Gizmos.DrawWireSphere(holeWorldPos, 0.05f);
+        }
     }
 }
-
-//last code edit: 2024-06-15
-// using UnityEngine;
-
-// public class PendulumController : MonoBehaviour
-// {
-//     [Header("Pendulum Parameters")]
-//     public Transform pivot;
-//     public float length = 2f;
-//     public float mass = 1f;
-//     public float damping = 0.01f;
-//     public float gravity = 9.81f;
-
-//     [Header("Initial State radians")]
-//     public float theta = 0.5f;
-//     public float phi = 0f;
-//     private float omegaTheta = 0f;
-//     private float omegaPhi = 0f;
-
-//     [Header("Hole Local Position")]
-//     public Vector3 holeLocalPos = new Vector3(0f, 1.0f, 0f);
-
-//     [Header("Debug Options")]
-//     public bool drawDebugRays = true;
-//     public bool logOnSuddenMove = true;
-//     public float suddenMoveThreshold = 2.0f;
-
-//     [HideInInspector] public Vector3 holeWorldPos;
-//     [HideInInspector] public Vector3 holeWorldVelocity;
-
-//     // داخلي
-//     private Vector3 prevHoleWorldPos;
-//     private Vector3 prevHoleWorldVelocity;
-//     private float velocitySmoothing = 0.5f;
-
-//     void Start()
-//     {
-//         if (pivot == null && transform.parent != null) pivot = transform.parent;
-//         UpdateTransformFromAngles();
-//         prevHoleWorldPos = GetHoleWorldPos();
-//         prevHoleWorldVelocity = Vector3.zero;
-//     }
-
-//     void FixedUpdate()
-//     {
-//         float dt = Time.fixedDeltaTime;
-//         if (dt <= 0f) return;
-
-//         float alphaTheta = -(damping / mass) * omegaTheta - (gravity / length) * Mathf.Sin(theta);
-//         float alphaPhi = -(damping / mass) * omegaPhi;
-
-//         omegaTheta += alphaTheta * dt;
-//         theta += omegaTheta * dt;
-
-//         omegaPhi += alphaPhi * dt;
-//         phi += omegaPhi * dt;
-
-//         UpdateTransformFromAngles();
-
-//         holeWorldPos = GetHoleWorldPos();
-
-//         Vector3 rawVel = (holeWorldPos - prevHoleWorldPos) / dt;
-
-//         holeWorldVelocity = Vector3.Lerp(rawVel, prevHoleWorldVelocity, velocitySmoothing);
-
-//         if (logOnSuddenMove)
-//         {
-//             float dv = (holeWorldVelocity - prevHoleWorldVelocity).magnitude;
-//             if (dv / dt > suddenMoveThreshold)
-//             {
-//                 Debug.Log($"[Pendulum] Sudden accel detected dv/dt={dv/dt:F2} m/s^2 pos={holeWorldPos} vel={holeWorldVelocity}");
-//             }
-//         }
-
-//         prevHoleWorldPos = holeWorldPos;
-//         prevHoleWorldVelocity = holeWorldVelocity;
-//     }
-
-//     void UpdateTransformFromAngles()
-//     {
-//         Vector3 pivotPos = (pivot != null) ? pivot.position : Vector3.zero;
-//         float sinTheta = Mathf.Sin(theta);
-//         float cosTheta = Mathf.Cos(theta);
-//         float cosPhi = Mathf.Cos(phi);
-//         float sinPhi = Mathf.Sin(phi);
-
-//         Vector3 localPos = new Vector3(
-//             length * sinTheta * cosPhi,
-//             -length * cosTheta,
-//             length * sinTheta * sinPhi
-//         );
-
-//         transform.position = pivotPos + localPos;
-
-//         Vector3 dir = (pivotPos - transform.position);
-//         if (dir.sqrMagnitude > 1e-6f)
-//         {
-//             Vector3 desiredUp = -dir.normalized;
-//             Vector3 arbitrary = Vector3.right;
-//             if (Mathf.Abs(Vector3.Dot(arbitrary, desiredUp)) > 0.99f) arbitrary = Vector3.forward;
-//             Vector3 desiredForward = Vector3.Cross(arbitrary, desiredUp).normalized;
-//             transform.rotation = Quaternion.LookRotation(desiredForward, desiredUp);
-//         }
-//     }
-
-//     Vector3 GetHoleWorldPos()
-//     {
-//         return transform.TransformPoint(holeLocalPos);
-//     }
-
-//     void OnDrawGizmos()
-//     {
-//         if (!drawDebugRays) return;
-//         Gizmos.color = Color.green;
-//         Gizmos.DrawLine(transform.position, (pivot != null) ? pivot.position : Vector3.zero);
-//         Gizmos.color = Color.red;
-//         Gizmos.DrawRay(GetHoleWorldPos(), holeWorldVelocity);
-//         Gizmos.color = Color.yellow;
-//         Gizmos.DrawSphere(GetHoleWorldPos(), 0.1f);
-//     }
-// }
