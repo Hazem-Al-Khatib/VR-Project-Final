@@ -109,9 +109,9 @@ public class BucketController : MonoBehaviour
             transform.localRotation = Quaternion.Euler(currentEuler);
         }
 
-        // ── 4. تحديث موضع الثقب لنظام السوائل ──
+       // ── 4. تحديث موضع الثقب لنظام السوائل ──
         if (fluidSystem != null)
-            holeWorldPos = transform.TransformPoint(fluidSystem.holeLocalPos);
+            holeWorldPos = transform.TransformPoint(fluidSystem.holeLocalPosition);
     }
 
     // ───────────────────────────────────────────
