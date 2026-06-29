@@ -111,7 +111,7 @@ public class BucketController : MonoBehaviour
 
        // ── 4. تحديث موضع الثقب لنظام السوائل ──
         if (fluidSystem != null)
-            holeWorldPos = transform.TransformPoint(fluidSystem.holeLocalPosition);
+            holeWorldPos = transform.TransformPoint(fluidSystem.holeLocalPos);
     }
 
     // ───────────────────────────────────────────
