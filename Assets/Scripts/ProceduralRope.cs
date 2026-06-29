@@ -6,7 +6,9 @@ using UnityEngine.Rendering;
 [RequireComponent(typeof(LineRenderer))]
 public class ProceduralRope : MonoBehaviour
 {
-    [Header("── الربط ──")]
+    [Header("── الربط والمكونات ──")]
+    [Tooltip("اسحب مجسم MainBucket الذي يحتوي على سكربت PendulumController هنا")]
+    public PendulumController pendulumBucket;
     public Transform bucketAttachmentPoint;
 
     [Header("── نقطة التعليق ──")]
@@ -16,30 +18,35 @@ public class ProceduralRope : MonoBehaviour
     public Texture2D ropeTexture;
     [Range(1f, 20f)] public float textureTiling = 5f;
 
-    [Header("── المظهر ──")]
+    [Header("── مظهر الحبل ──")]
     public float ropeWidth = 0.12f;
     [Range(2, 12)] public int visualResolutionFactor = 10;
     public Color ropeTint = new Color(0.75f, 0.65f, 0.45f);
 
     [Header("── فيزياء ──")]
     public bool enablePhysics = false;
-    [Range(4, 32)]    public int   segmentsCount        = 20;
-    [Range(0.5f, 8f)] public float totalRopeLength      = 3f;
+    [Range(4, 32)]    public int    segmentsCount        = 20;
+    [Range(0.5f, 25f)] public float totalRopeLength      = 15f;
     [Range(0f, 0.2f)] public float airResistance        = 0.03f;
-    [Range(5, 40)]    public int   constraintIterations  = 24;
+    [Range(5, 40)]    public int    constraintIterations  = 24;
     [Range(0f, 1f)]   public float bucketAttachStiffness = 0.95f;
-
 
     private class RopeNode { public Vector3 position, previousPosition; }
     private List<RopeNode> ropeNodes = new List<RopeNode>();
     private LineRenderer   lr;
     private float          segLen;
     private Vector3        anchorPos;
+    
+    private float lastCheckedLength = -1f;
 
- 
     void Start()
     {
         lr = GetComponent<LineRenderer>();
+
+        if (pendulumBucket == null && bucketAttachmentPoint != null)
+        {
+            pendulumBucket = bucketAttachmentPoint.GetComponentInParent<PendulumController>();
+        }
 
         if (bucketAttachmentPoint == null)
         {
@@ -47,28 +54,74 @@ public class ProceduralRope : MonoBehaviour
             enabled = false; return;
         }
 
+        SyncLengthWithPendulum(true);
         ApplyRopeMaterial();
         ConfigureLineRenderer();
         RebuildRope();
     }
 
+    void SyncLengthWithPendulum(bool forceRefresh = false)
+    {
+        if (pendulumBucket == null) return;
+
+        float currentPendulumLength = pendulumBucket.length;
+
+        if (Mathf.Abs(totalRopeLength - currentPendulumLength) > 0.001f || forceRefresh || lastCheckedLength != currentPendulumLength)
+        {
+            totalRopeLength = currentPendulumLength;
+            anchorHeightAboveBucket = currentPendulumLength;
+            segLen = totalRopeLength / (segmentsCount - 1);
+            lastCheckedLength = currentPendulumLength;
+
+            if (Application.isPlaying && ropeNodes.Count == segmentsCount)
+            {
+                UpdateAnchorAndBottomPoints(out Vector3 top, out Vector3 bottom);
+                for (int i = 0; i < segmentsCount; i++)
+                {
+                    float t = i / (float)(segmentsCount - 1);
+                    Vector3 straightPos = Vector3.Lerp(top, bottom, t);
+                    
+                    ropeNodes[i].position = straightPos;
+                    ropeNodes[i].previousPosition = straightPos; 
+                }
+            }
+        }
+    }
+
+    void UpdateAnchorAndBottomPoints(out Vector3 topAnchor, out Vector3 bottomAttachment)
+    {
+        if (pendulumBucket != null)
+        {
+            bottomAttachment = pendulumBucket.GetRopeAttachmentWorldPoint();
+            
+            if (pendulumBucket.pivot != null)
+            {
+                topAnchor = pendulumBucket.pivot.position;
+            }
+            else
+            {
+                topAnchor = bottomAttachment + Vector3.up * anchorHeightAboveBucket;
+            }
+        }
+        else
+        {
+            bottomAttachment = bucketAttachmentPoint.position;
+            topAnchor = bottomAttachment + Vector3.up * anchorHeightAboveBucket;
+        }
+        
+        anchorPos = topAnchor;
+    }
+
     void RebuildRope()
     {
-      
-        anchorPos = bucketAttachmentPoint.position + Vector3.up * anchorHeightAboveBucket;
-
-        Vector3 bottom = bucketAttachmentPoint.position;
-        float   dist   = anchorHeightAboveBucket;
-        float   len    = Mathf.Max(totalRopeLength, dist * 1.1f);
-        segLen = len / (segmentsCount - 1);
+        SyncLengthWithPendulum(true);
+        UpdateAnchorAndBottomPoints(out Vector3 top, out Vector3 bottom);
 
         ropeNodes.Clear();
         for (int i = 0; i < segmentsCount; i++)
         {
-            float   t   = i / (float)(segmentsCount - 1);
-            
-            float   sag = Mathf.Sin(t * Mathf.PI) * dist * 0.04f;
-            Vector3 pos = Vector3.Lerp(anchorPos, bottom, t) + Vector3.down * sag;
+            float t = i / (float)(segmentsCount - 1);
+            Vector3 pos = Vector3.Lerp(top, bottom, t); 
             ropeNodes.Add(new RopeNode { position = pos, previousPosition = pos });
         }
 
@@ -76,7 +129,120 @@ public class ProceduralRope : MonoBehaviour
         RenderRope(); 
     }
 
-    
+    void FixedUpdate()
+    {
+        SyncLengthWithPendulum();
+        UpdateAnchorAndBottomPoints(out Vector3 top, out Vector3 bottom);
+
+        if (ropeNodes.Count == 0) return;
+
+        if (enablePhysics)
+        {
+            float dt = Time.fixedDeltaTime;
+            Vector3 gdt = Physics.gravity * dt * dt;
+
+            // تطبيق المحاكاة الفيزيائية للعقد الحرة
+            for (int i = 1; i < segmentsCount; i++)
+            {
+                var n = ropeNodes[i];
+                var vel = (n.position - n.previousPosition) * (1f - airResistance);
+                n.previousPosition = n.position;
+                n.position += vel + gdt;
+            }
+
+            // حلقة القيود وحل تصحيح المسافات (Verlet Constraints)
+            for (int iter = 0; iter < constraintIterations; iter++)
+            {
+                // إجبار الطرف العلوي على الثبات في الـ Pivot
+                ropeNodes[0].position = anchorPos;
+
+                for (int i = 0; i < segmentsCount - 1; i++)
+                {
+                    var a = ropeNodes[i]; 
+                    var b = ropeNodes[i+1];
+                    var d = b.position - a.position;
+                    float dist = d.magnitude;
+                    if (dist < 0.0001f) continue;
+                    
+                    var off = d * ((segLen - dist) / dist * 0.5f);
+                    if (i == 0) 
+                    {
+                        b.position += off * 2f;
+                    }
+                    else 
+                    { 
+                        a.position -= off; 
+                        b.position += off; 
+                    }
+                }
+                
+                // ★ تصحيح أساسي وقاطع: إجبار نهاية الحبل على الالتصاق بموضع الدلو بدقة 100% في كل دورة تصحيح
+                ropeNodes[segmentsCount - 1].position = bottom;
+            }
+
+            // ★ منع الارتخاء الزائد (Anti-Stretch): سحب العقد القريبة من الدلو لضمان ملاحقة سريعة وخالية من الـ Lag
+            ropeNodes[segmentsCount - 1].previousPosition = bottom;
+        }
+        else
+        {
+            // إذا كانت الفيزياء معطلة، فرد مثالي ومطابق للبندول النظري
+            for (int i = 0; i < segmentsCount; i++)
+            {
+                float t = i / (float)(segmentsCount - 1);
+                ropeNodes[i].position = Vector3.Lerp(top, bottom, t);
+            }
+        }
+    }
+
+    void LateUpdate()
+    {
+        if (ropeNodes.Count == 0) return;
+        
+        if (!Application.isPlaying)
+        {
+            SyncLengthWithPendulum(true);
+            UpdateAnchorAndBottomPoints(out Vector3 top, out Vector3 bottom);
+            if(ropeNodes.Count != segmentsCount) RebuildRope();
+            
+            ropeNodes[0].position = top;
+            ropeNodes[segmentsCount-1].position = bottom;
+        }
+        
+        // جلب الموضع الفعلي للدلو في نفس لحظة الرندرة لضمان عدم حدوث Lag بصري ولو بملي متر واحد
+        UpdateAnchorAndBottomPoints(out Vector3 actualTop, out Vector3 actualBottom);
+        ropeNodes[0].position = actualTop;
+        ropeNodes[segmentsCount - 1].position = actualBottom;
+
+        RenderRope();
+    }
+
+    void RenderRope()
+    {
+        int idx = 0;
+        for (int i = 0; i < segmentsCount - 1; i++)
+        {
+            var p0 = ropeNodes[Mathf.Max(0, i-1)].position;
+            var p1 = ropeNodes[i].position;
+            var p2 = ropeNodes[i+1].position;
+            var p3 = ropeNodes[Mathf.Min(segmentsCount-1, i+2)].position;
+            for (int j = 0; j < visualResolutionFactor; j++)
+                lr.SetPosition(idx++, CR(p0,p1,p2,p3, j/(float)visualResolutionFactor));
+        }
+        lr.SetPosition(idx, ropeNodes[segmentsCount-1].position);
+    }
+
+    static Vector3 CR(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float t) =>
+        0.5f*(2f*p1+(-p0+p2)*t+(2f*p0-5f*p1+4f*p2-p3)*t*t+(-p0+3f*p1-3f*p2+p3)*t*t*t);
+
+    void OnDrawGizmosSelected()
+    {
+        UpdateAnchorAndBottomPoints(out Vector3 top, out Vector3 bottom);
+        Gizmos.color = Color.cyan;
+        Gizmos.DrawWireSphere(top, 0.08f);
+        Gizmos.color = Color.green;
+        Gizmos.DrawWireSphere(bottom, 0.06f);
+    }
+
     void ApplyRopeMaterial()
     {
         Texture2D tex = ropeTexture;
@@ -153,87 +319,5 @@ public class ProceduralRope : MonoBehaviour
         lr.generateLightingData = true;
         lr.textureMode          = LineTextureMode.Tile;
         lr.alignment            = LineAlignment.View;
-    }
-
-  
-    void FixedUpdate()
-    {
-        if (!enablePhysics || ropeNodes.Count == 0) return;
-
-        float dt = Time.fixedDeltaTime;
-        Vector3 gdt = Physics.gravity * dt * dt;
-
-        for (int i = 1; i < segmentsCount; i++)
-        {
-            var n = ropeNodes[i];
-            var vel = (n.position - n.previousPosition) * (1f - airResistance);
-            n.previousPosition = n.position;
-            n.position += vel + gdt;
-        }
-
-        for (int iter = 0; iter < constraintIterations; iter++)
-        {
-            ropeNodes[0].position = anchorPos;
-            for (int i = 0; i < segmentsCount - 1; i++)
-            {
-                var a = ropeNodes[i]; var b = ropeNodes[i+1];
-                var d = b.position - a.position;
-                float dist = d.magnitude;
-                if (dist < 0.0001f) continue;
-                var off = d * ((segLen - dist) / dist * 0.5f);
-                if (i == 0) b.position += off * 2f;
-                else { a.position -= off; b.position += off; }
-            }
-            ropeNodes[segmentsCount-1].position = Vector3.Lerp(
-                ropeNodes[segmentsCount-1].position,
-                bucketAttachmentPoint.position,
-                bucketAttachStiffness);
-        }
-    }
-
-    void LateUpdate()
-    {
-        if (ropeNodes.Count == 0) return;
-        RenderRope();
-    }
-
-    void RenderRope()
-    {
-        int idx = 0;
-        for (int i = 0; i < segmentsCount - 1; i++)
-        {
-            var p0 = ropeNodes[Mathf.Max(0, i-1)].position;
-            var p1 = ropeNodes[i].position;
-            var p2 = ropeNodes[i+1].position;
-            var p3 = ropeNodes[Mathf.Min(segmentsCount-1, i+2)].position;
-            for (int j = 0; j < visualResolutionFactor; j++)
-                lr.SetPosition(idx++, CR(p0,p1,p2,p3, j/(float)visualResolutionFactor));
-        }
-        lr.SetPosition(idx, ropeNodes[segmentsCount-1].position);
-    }
-
-    static Vector3 CR(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float t) =>
-        0.5f*(2f*p1+(-p0+p2)*t+(2f*p0-5f*p1+4f*p2-p3)*t*t+(-p0+3f*p1-3f*p2+p3)*t*t*t);
-
-  
-    void OnDrawGizmosSelected()
-    {
-        if (bucketAttachmentPoint == null) return;
-        Vector3 top = bucketAttachmentPoint.position + Vector3.up * anchorHeightAboveBucket;
-        Vector3 bot = bucketAttachmentPoint.position;
-        Gizmos.color = Color.cyan;
-        Gizmos.DrawWireSphere(top, 0.08f);
-        Gizmos.color = Color.green;
-        Gizmos.DrawWireSphere(bot, 0.06f);
-        Gizmos.color = new Color(1f, 0.8f, 0.2f, 0.5f);
-        Vector3 prev = top;
-        for (int i = 1; i <= 20; i++)
-        {
-            float t = i / 20f;
-            float sag = Mathf.Sin(t * Mathf.PI) * anchorHeightAboveBucket * 0.04f;
-            Vector3 cur = Vector3.Lerp(top, bot, t) + Vector3.down * sag;
-            Gizmos.DrawLine(prev, cur);
-            prev = cur;
-        }
     }
 }
