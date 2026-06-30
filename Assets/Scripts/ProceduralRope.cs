@@ -128,54 +128,56 @@ public class ProceduralRope : MonoBehaviour
     }
 
 
-    void SyncLengthWithPendulum(bool forceRefresh = false)
+   void SyncLengthWithPendulum(bool forceRefresh = false)
+{
+    if (pendulumBucket == null) return;
+
+    UpdateAnchorAndBottomPoints(out Vector3 top, out Vector3 bottom);
+    float actualDistance = Vector3.Distance(top, bottom);
+
+    if (Mathf.Abs(totalRopeLength - actualDistance) > 0.001f || forceRefresh)
     {
-        if (pendulumBucket == null) return;
+        totalRopeLength = actualDistance * 1.02f; // هامش بسيط يعطي ترهل طبيعي بدل شد كامل
+        segLen = totalRopeLength / (segmentsCount - 1);
+        lastCheckedLength = actualDistance;
 
-        float currentPendulumLength = pendulumBucket.length;
-
-        if (Mathf.Abs(totalRopeLength - currentPendulumLength) > 0.001f || forceRefresh || lastCheckedLength != currentPendulumLength)
+        if (Application.isPlaying && ropeNodes.Count == segmentsCount)
         {
-            totalRopeLength = currentPendulumLength;
-            anchorHeightAboveBucket = currentPendulumLength;
-            segLen = totalRopeLength / (segmentsCount - 1);
-            lastCheckedLength = currentPendulumLength;
-
-            if (Application.isPlaying && ropeNodes.Count == segmentsCount)
+            for (int i = 0; i < segmentsCount; i++)
             {
-                UpdateAnchorAndBottomPoints(out Vector3 top, out Vector3 bottom);
-                for (int i = 0; i < segmentsCount; i++)
-                {
-                    float t = i / (float)(segmentsCount - 1);
-                    Vector3 straightPos = Vector3.Lerp(top, bottom, t);
-                    ropeNodes[i].position = straightPos;
-                    ropeNodes[i].previousPosition = straightPos; 
-                }
+                float t = i / (float)(segmentsCount - 1);
+                Vector3 straightPos = Vector3.Lerp(top, bottom, t);
+                ropeNodes[i].position = straightPos;
+                ropeNodes[i].previousPosition = straightPos;
             }
         }
     }
-
-    void UpdateAnchorAndBottomPoints(out Vector3 topAnchor, out Vector3 bottomAttachment)
+}
+void UpdateAnchorAndBottomPoints(out Vector3 topAnchor, out Vector3 bottomAttachment)
+{
+    // أولوية لنقطة التعليق الحقيقية (RopeConnectPoint) لأنها تتبع دوران والتفاف الدلو فعلياً
+    if (bucketAttachmentPoint != null)
     {
-        if (pendulumBucket != null)
-        {
-            bottomAttachment = pendulumBucket.GetRopeAttachmentWorldPoint();
-            if (pendulumBucket.pivot != null)
-            {
-                topAnchor = pendulumBucket.pivot.position;
-            }
-            else
-            {
-                topAnchor = bottomAttachment + Vector3.up * anchorHeightAboveBucket;
-            }
-        }
-        else
-        {
-            bottomAttachment = bucketAttachmentPoint.position;
-            topAnchor = bottomAttachment + Vector3.up * anchorHeightAboveBucket;
-        }
-        anchorPos = topAnchor;
+        bottomAttachment = bucketAttachmentPoint.position;
     }
+    else if (pendulumBucket != null)
+    {
+        bottomAttachment = pendulumBucket.GetRopeAttachmentWorldPoint();
+    }
+    else
+    {
+        bottomAttachment = transform.position;
+    }
+
+    if (pendulumBucket != null && pendulumBucket.pivot != null)
+        topAnchor = pendulumBucket.pivot.position;
+    else
+        topAnchor = bottomAttachment + Vector3.up * anchorHeightAboveBucket;
+
+    anchorPos = topAnchor;
+}
+
+
 
     void RebuildRope()
     {

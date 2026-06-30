@@ -15,6 +15,10 @@ public class BucketController : MonoBehaviour
     public float maxTiltX = 35f;
     public float maxTiltZ = 35f;
 
+    [Header("Rope Pivot Reference")]
+    [Tooltip("نفس الـ Transform يلي محطوط بحقل bucketAttachmentPoint بسكربت الحبل (RopeConnectPoint)")]
+    public Transform ropePivotPoint;
+
     [Header("Rope Connection Offset")]
     [Tooltip("المسافة العمودية من مركز الدلو إلى نقطة ربط الحبل")]
     public float handleTopOffset = 0.4f;
@@ -93,21 +97,31 @@ public class BucketController : MonoBehaviour
         angularVelocity.z += torqueZ * dt;
         angularVelocity   *= (1f - angularDamping);
 
-        // ── 3. تطبيق الدوران الذاتي مع حدود ──
-        currentEuler.x = Mathf.Clamp(currentEuler.x + angularVelocity.x * dt, -maxTiltX, maxTiltX);
-        currentEuler.z = Mathf.Clamp(currentEuler.z + angularVelocity.z * dt, -maxTiltZ, maxTiltZ);
-        currentEuler.y = 0f;
+        // ── 3. تطبيق الدوران الذاتي مع حدود (حول نقطة تعليق الحبل وليس مركز الدلو) ──
+currentEuler.x = Mathf.Clamp(currentEuler.x + angularVelocity.x * dt, -maxTiltX, maxTiltX);
+currentEuler.z = Mathf.Clamp(currentEuler.z + angularVelocity.z * dt, -maxTiltZ, maxTiltZ);
+currentEuler.y = 0f;
 
-        // ★ تصحيح التضارب: إذا كان هناك بندول، نضرب دوران البندول بدوران الاهتزاز ليعملان معاً ولا يلغيا بعضهما
-        if (pendulum != null)
-        {
-            // الحفاظ على دوران البندول الأساسي وإضافة تأثير الـ Wobble فوقه بسلاسة
-            transform.localRotation = transform.localRotation * Quaternion.Euler(angularVelocity * dt);
-        }
-        else
-        {
-            transform.localRotation = Quaternion.Euler(currentEuler);
-        }
+Vector3 pivotWorld = (ropePivotPoint != null) ? ropePivotPoint.position : GetRopeAttachmentWorldPoint();
+
+if (pendulum != null)
+{
+    Vector3 deltaEuler = angularVelocity * dt;
+
+    if (deltaEuler.x != 0f)
+        transform.RotateAround(pivotWorld, transform.right, deltaEuler.x);
+    if (deltaEuler.z != 0f)
+        transform.RotateAround(pivotWorld, transform.forward, deltaEuler.z);
+}
+else
+{
+    // لو ما في بندول، نفس المبدأ: دوران حول نقطة التعليق مش حول المركز
+    Quaternion targetRot = Quaternion.Euler(currentEuler);
+    Quaternion deltaRot = targetRot * Quaternion.Inverse(transform.localRotation);
+    transform.RotateAround(pivotWorld, transform.right, deltaRot.eulerAngles.x);
+    transform.RotateAround(pivotWorld, transform.forward, deltaRot.eulerAngles.z);
+    transform.localRotation = targetRot; // تثبيت نهائي لتفادي تراكم الخطأ
+}
 
        // ── 4. تحديث موضع الثقب لنظام السوائل ──
         if (fluidSystem != null)
