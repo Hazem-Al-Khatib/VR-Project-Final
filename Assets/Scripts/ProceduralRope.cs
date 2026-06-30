@@ -6,15 +6,26 @@ using UnityEngine.Rendering;
 [RequireComponent(typeof(LineRenderer))]
 public class ProceduralRope : MonoBehaviour
 {
+    public enum RopeMaterialType { Custom, CottonRope, SteelCable, RubberBand }
+
     [Header("── الربط والمكونات ──")]
-    [Tooltip("اسحب مجسم MainBucket الذي يحتوي على سكربت PendulumController هنا")]
+    [Tooltip("اسحب مجسم الدلو الذي يحتوي على سكربت PendulumController هنا")]
     public PendulumController pendulumBucket;
     public Transform bucketAttachmentPoint;
 
     [Header("── نقطة التعليق ──")]
     public float anchorHeightAboveBucket = 2.5f;
 
-    [Header("── Texture ──")]
+    [Header("── إعدادات المادة المسبقة (Presets) ──")]
+    [Tooltip("تغيير هذا الخيار سيقوم بتحديث الإعدادات الفيزيائية والمظهر تلقائياً ليناسب المادة المحددة")]
+    public RopeMaterialType materialPreset = RopeMaterialType.Custom;
+
+    [Header("── صور المواد الجاهزة (Textures) ──")]
+    public Texture2D cottonTexture;
+    public Texture2D steelTexture;
+    public Texture2D rubberTexture;
+
+    [Header("── Texture الحالي ──")]
     public Texture2D ropeTexture;
     [Range(1f, 20f)] public float textureTiling = 5f;
 
@@ -25,19 +36,23 @@ public class ProceduralRope : MonoBehaviour
 
     [Header("── فيزياء ──")]
     public bool enablePhysics = false;
-    [Range(4, 32)]    public int    segmentsCount        = 20;
+    [Range(4, 32)]     public int    segmentsCount         = 20;
     [Range(0.5f, 25f)] public float totalRopeLength      = 15f;
-    [Range(0f, 0.2f)] public float airResistance        = 0.03f;
-    [Range(5, 40)]    public int    constraintIterations  = 24;
-    [Range(0f, 1f)]   public float bucketAttachStiffness = 0.95f;
+    [Range(0f, 0.2f)]  public float airResistance        = 0.03f;
+    [Range(5, 40)]     public int    constraintIterations  = 24;
+    [Range(0f, 1f)]    public float bucketAttachStiffness = 0.95f;
 
     private class RopeNode { public Vector3 position, previousPosition; }
     private List<RopeNode> ropeNodes = new List<RopeNode>();
     private LineRenderer   lr;
     private float          segLen;
     private Vector3        anchorPos;
-    
-    private float lastCheckedLength = -1f;
+    private float          lastCheckedLength = -1f;
+
+    void OnValidate()
+    {
+        ApplyMaterialPreset();
+    }
 
     void Start()
     {
@@ -54,11 +69,64 @@ public class ProceduralRope : MonoBehaviour
             enabled = false; return;
         }
 
+        ApplyMaterialPreset();
         SyncLengthWithPendulum(true);
         ApplyRopeMaterial();
         ConfigureLineRenderer();
         RebuildRope();
     }
+
+    void ApplyMaterialPreset()
+    {
+        switch (materialPreset)
+        {
+            case RopeMaterialType.CottonRope: 
+                constraintIterations = 20;
+                bucketAttachStiffness = 0.9f;
+                airResistance = 0.05f;
+                ropeWidth = 0.12f;
+                ropeTexture = cottonTexture;
+                ropeTint = new Color(0.75f, 0.65f, 0.45f); 
+                textureTiling = 8f;
+                break;
+
+            case RopeMaterialType.SteelCable: 
+                constraintIterations = 38; 
+                bucketAttachStiffness = 1.0f; // صلب جداً وبدون اهتزاز زائد عند نقطة الالتقاء
+                airResistance = 0.01f; 
+                ropeWidth = 0.06f; 
+                ropeTexture = steelTexture;
+                ropeTint = new Color(0.55f, 0.55f, 0.58f); 
+                textureTiling = 15f; 
+                break;
+
+            case RopeMaterialType.RubberBand:
+                constraintIterations = 5; // تكرار قليل يعطي مرونة وارتخاء شبيه بالمطاط
+                bucketAttachStiffness = 0.4f; 
+                airResistance = 0.02f;
+                ropeWidth = 0.08f;
+                ropeTexture = rubberTexture;
+                ropeTint = new Color(0.85f, 0.3f, 0.3f); 
+                textureTiling = 2f;
+                break;
+                
+            case RopeMaterialType.Custom:
+                // يترك الخصائص للمستخدم ليعدلها بحرية في الـ Inspector
+                break;
+        }
+
+        if (lr != null) 
+        {
+            ApplyRopeMaterial();
+            ConfigureLineRenderer();
+        }
+    }
+
+    public Vector3 GetRopeAttachmentWorldPoint()
+    {
+    return transform.position; // تُعيد موضع الحبل نفسه وليس الدلو!
+    }
+
 
     void SyncLengthWithPendulum(bool forceRefresh = false)
     {
@@ -80,7 +148,6 @@ public class ProceduralRope : MonoBehaviour
                 {
                     float t = i / (float)(segmentsCount - 1);
                     Vector3 straightPos = Vector3.Lerp(top, bottom, t);
-                    
                     ropeNodes[i].position = straightPos;
                     ropeNodes[i].previousPosition = straightPos; 
                 }
@@ -93,7 +160,6 @@ public class ProceduralRope : MonoBehaviour
         if (pendulumBucket != null)
         {
             bottomAttachment = pendulumBucket.GetRopeAttachmentWorldPoint();
-            
             if (pendulumBucket.pivot != null)
             {
                 topAnchor = pendulumBucket.pivot.position;
@@ -108,7 +174,6 @@ public class ProceduralRope : MonoBehaviour
             bottomAttachment = bucketAttachmentPoint.position;
             topAnchor = bottomAttachment + Vector3.up * anchorHeightAboveBucket;
         }
-        
         anchorPos = topAnchor;
     }
 
@@ -141,7 +206,7 @@ public class ProceduralRope : MonoBehaviour
             float dt = Time.fixedDeltaTime;
             Vector3 gdt = Physics.gravity * dt * dt;
 
-            // تطبيق المحاكاة الفيزيائية للعقد الحرة
+            // تطبيق المحاكاة الفيزيائية للعقد الحرة (Verlet Integration)
             for (int i = 1; i < segmentsCount; i++)
             {
                 var n = ropeNodes[i];
@@ -150,10 +215,9 @@ public class ProceduralRope : MonoBehaviour
                 n.position += vel + gdt;
             }
 
-            // حلقة القيود وحل تصحيح المسافات (Verlet Constraints)
+            // حلقة القيود وحل تصحيح المسافات
             for (int iter = 0; iter < constraintIterations; iter++)
             {
-                // إجبار الطرف العلوي على الثبات في الـ Pivot
                 ropeNodes[0].position = anchorPos;
 
                 for (int i = 0; i < segmentsCount - 1; i++)
@@ -176,16 +240,20 @@ public class ProceduralRope : MonoBehaviour
                     }
                 }
                 
-                // ★ تصحيح أساسي وقاطع: إجبار نهاية الحبل على الالتصاق بموضع الدلو بدقة 100% في كل دورة تصحيح
-                ropeNodes[segmentsCount - 1].position = bottom;
+                // التحكم بمدى التصاق الحبل بالدلو (حسب نوع المادة المحددة والـ Stiffness)
+                ropeNodes[segmentsCount - 1].position = Vector3.Lerp(ropeNodes[segmentsCount - 1].position, bottom, bucketAttachStiffness);
             }
 
-            // ★ منع الارتخاء الزائد (Anti-Stretch): سحب العقد القريبة من الدلو لضمان ملاحقة سريعة وخالية من الـ Lag
-            ropeNodes[segmentsCount - 1].previousPosition = bottom;
+            // منع الارتخاء غير المنطقي وضمان الملاحقة الفورية في المواد الصلبة كالحديد
+            if (bucketAttachStiffness > 0.9f)
+            {
+                ropeNodes[segmentsCount - 1].position = bottom;
+                ropeNodes[segmentsCount - 1].previousPosition = bottom;
+            }
         }
         else
         {
-            // إذا كانت الفيزياء معطلة، فرد مثالي ومطابق للبندول النظري
+            // إذا كانت الفيزياء معطلة، فرد مثالي ومطابق للبندول النظري (المحاكاة الأكاديمية الصرفة)
             for (int i = 0; i < segmentsCount; i++)
             {
                 float t = i / (float)(segmentsCount - 1);
@@ -208,10 +276,14 @@ public class ProceduralRope : MonoBehaviour
             ropeNodes[segmentsCount-1].position = bottom;
         }
         
-        // جلب الموضع الفعلي للدلو في نفس لحظة الرندرة لضمان عدم حدوث Lag بصري ولو بملي متر واحد
+        // جلب الموضع الفعلي في نفس لحظة الرندرة لمنع الـ Lag البصري نهائياً
         UpdateAnchorAndBottomPoints(out Vector3 actualTop, out Vector3 actualBottom);
         ropeNodes[0].position = actualTop;
-        ropeNodes[segmentsCount - 1].position = actualBottom;
+        
+        if (bucketAttachStiffness > 0.9f || !enablePhysics)
+        {
+            ropeNodes[segmentsCount - 1].position = actualBottom;
+        }
 
         RenderRope();
     }
@@ -320,4 +392,6 @@ public class ProceduralRope : MonoBehaviour
         lr.textureMode          = LineTextureMode.Tile;
         lr.alignment            = LineAlignment.View;
     }
+
+    
 }

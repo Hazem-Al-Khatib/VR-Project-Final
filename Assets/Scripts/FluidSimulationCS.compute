@@ -1,0 +1,234 @@
+#pragma kernel CSCalculateHash
+#pragma kernel CSSortGrid
+#pragma kernel CSMain
+
+
+struct PaintParticle
+{
+    float3 position;
+    float3 velocity;
+    int isLeaked; 
+};
+
+
+RWStructuredBuffer<PaintParticle> particlesBuffer;
+
+// مصفوفات الـ Spatial Hash Grid لتخفيف الثقل
+RWStructuredBuffer<uint2> particleIndices; // x: CellHash, y: ParticleIndex
+RWStructuredBuffer<uint> cellStartIndices; // فهرس بداية كل خلية
+
+uint maxParticles;
+float dt;
+float particleRadius;
+float smoothingRadius;
+float innerRadius;
+float bucketFloorY;
+float bucketTopY;
+float airDragCoefficient;
+float3 gravity;
+float3 bucketVelocity;
+// --- استبدال وإضافة متغيرات الفتحة الديناميكية الجديدة ---
+float3 holeLocalPos;   // موقع الفتحة الديناميكي الذي يتم التحكم به من الـ Inspector
+float holeRadius;     // نصف قطر الفتحة (حجمها) للتحكم باتساع التدفق
+float4x4 bucketLocalToWorld;
+
+
+uint gridCellCount;
+
+// دالة الهاش السريعة لتحويل الموقع ثلاثي الأبعاد إلى مفتاح رقمي للخلية
+uint GetCellHash(float3 pos)
+{
+    int3 cellCoord = int3(floor(pos / smoothingRadius));
+    return (uint)((cellCoord.x * 73856093) ^ (cellCoord.y * 19349663) ^ (cellCoord.z * 83492791)) % gridCellCount;
+}
+
+// 1. كيرنل حساب الهاش لكل جزيء
+[numthreads(256, 1, 1)]
+void CSCalculateHash (uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= maxParticles) return;
+    
+    cellStartIndices[id.x] = 0xFFFFFFFF;
+    
+    if (particlesBuffer[id.x].isLeaked == 2) {
+        particleIndices[id.x] = uint2(0xFFFFFFFF, id.x);
+        return;
+    }
+    
+    uint hash = GetCellHash(particlesBuffer[id.x].position);
+    particleIndices[id.x] = uint2(hash, id.x);
+}
+
+// 2. كيرنل تحديد بداية ونهاية كل خلية بعد الترتيب
+[numthreads(256, 1, 1)]
+void CSSortGrid (uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= maxParticles) return;
+    
+    uint hash = particleIndices[id.x].x;
+    if (hash == 0xFFFFFFFF) return;
+    
+    if (id.x == 0 || hash != particleIndices[id.x - 1].x)
+    {
+        cellStartIndices[hash] = id.x;
+    }
+}
+
+// 3. كيرنل المحاكاة الفيزيائية والموازنة المتقدمة
+[numthreads(256, 1, 1)]
+void CSMain (uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= maxParticles) return;
+
+    PaintParticle p = particlesBuffer[id.x];
+    if (p.isLeaked == 2) return;
+
+    if (p.isLeaked == 0)
+    {
+        //p.velocity += mul((float3x3)bucketLocalToWorld, gravity) * dt;
+        p.velocity += gravity * dt; // تطبيق الجاذبية مباشرة بدون تحويلها لمصفوفة الدلو
+
+        float3 pressureForce = float3(0,0,0);
+        float3 viscosityForce = float3(0,0,0);
+        float3 cohesionForce = float3(0,0,0);
+        float currentDensity = 0;
+        
+        // --- ⚖️ القيم الموزونة الجديدة لإعادة تأثير الجاذبية وانسيابية السائل ---
+        float targetDensity = 8.0f;   // تقليل الكثافة المستهدفة ليتوزع السائل بشكل أفضل
+        float stiffness = 25.0f;        // زيادة الصلابة قليلاً لمنع التداخل والالتصاق بالجدران
+        float viscosityCoeff = 2.0f;    // خفض اللزوجة بشكل كبير ليتدفق السائل ولا يتكتل كالعجين
+        float cohesionCoeff = 1.0f;   // خفض قوة التماسك السطحي لتسمح للجاذبية بسحب الجزيئات للأسفل لربط الذرات كعجينة واحدة
+
+        int3 centerCell = int3(floor(p.position / smoothingRadius));
+
+        // فحص الخلايا الـ 27 المجاورة فقط (تخفيف هائل لثقل الـ GPU)
+        for (int x = -1; x <= 1; x++)
+        {
+            for (int y = -1; y <= 1; y++)
+            {
+                for (int z = -1; z <= 1; z++)
+                {
+                    int3 targetCell = centerCell + int3(x, y, z);
+                    uint targetHash = (uint)((targetCell.x * 73856093) ^ (targetCell.y * 19349663) ^ (targetCell.z * 83492791)) % gridCellCount;
+                    
+                    uint startIndex = cellStartIndices[targetHash];
+                    if (startIndex == 0xFFFFFFFF) continue;
+
+                    uint maxSearch = min(startIndex + 128, maxParticles);
+
+                    for (uint j = startIndex; j < maxSearch;j++)
+                    {
+                        if (particleIndices[j].x != targetHash) break;
+                        
+                        uint neighborIndex = particleIndices[j].y;
+                        if (id.x == neighborIndex || particlesBuffer[neighborIndex].isLeaked != 0) continue;
+
+                        float3 dir = p.position - particlesBuffer[neighborIndex].position;
+
+                        float distSq = dot(dir, dir);
+
+                        if (distSq < smoothingRadius * smoothingRadius && distSq > 0.000001f)
+{
+                            float dist = sqrt(distSq);
+
+                            float weight = saturate(1.0f - (dist / smoothingRadius));
+
+                            currentDensity += weight;
+
+                            float3 dirNorm = dir / (dist + 0.01f);
+
+                            float pressure = max(0.0f,(currentDensity - targetDensity)* stiffness);
+
+                            pressureForce += dirNorm * pressure * weight;
+
+                            viscosityForce +=(particlesBuffer[neighborIndex].velocity - p.velocity)* viscosityCoeff * weight;
+
+                            cohesionForce -= dirNorm * cohesionCoeff * (smoothingRadius - dist)* weight;
+}
+                    }
+                }
+            }
+        }
+
+        // دمج قوى التناخر والتماسك معاً
+        float3 totalInternalForces =pressureForce +viscosityForce +cohesionForce;
+
+        float maxForce = 60.0f;
+        if (length(totalInternalForces) > maxForce) totalInternalForces = normalize(totalInternalForces) * maxForce;
+
+        p.velocity *= 0.98f; // تقليل الإخماد قليلاً للسماح بحركة متماسكة انسيابية
+        p.velocity += totalInternalForces * dt;
+        
+        if(length(p.velocity) > 8.0f)
+        p.velocity = normalize(p.velocity) * 8.0f;
+        p.position += p.velocity * dt;
+
+        // --- الحدود الفيزيائية للدلو يدوياً ---
+        float distFromCenter = length(p.position.xz);
+        if (distFromCenter > (innerRadius - particleRadius))
+        {
+            p.position.xz = normalize(p.position.xz) * (innerRadius - particleRadius);
+            p.velocity.xz *= -0.2f; 
+        }
+        if (p.position.y < (bucketFloorY + particleRadius))
+        {
+            p.position.y = bucketFloorY + particleRadius;
+            p.velocity.y *= -0.15f;
+            p.velocity.xz *= 0.7f; // احتكاك الأرضية لزيادة الاستقرار
+        }
+        if (p.position.y > (bucketTopY - particleRadius))
+        {
+            p.position.y = bucketTopY - particleRadius;
+            p.velocity.y *= -0.1f;
+        }
+
+       // --- تحديث شرط الفتحة ليعتمد على الحجم الديناميكي holeRadius ---
+        float holeDist = distance(p.position, holeLocalPos);
+
+        bool nearHole =(    holeDist < holeRadius &&    p.position.y < holeLocalPos.y + 0.05f &&    p.velocity.y < -0.5f);
+
+        if (nearHole)
+        {
+            p.position = mul(bucketLocalToWorld, float4(p.position, 1.0f)).xyz;
+
+            float3 worldDown =        normalize(mul((float3x3)bucketLocalToWorld, float3(0, -1, 0)));
+
+            float3 worldVel =        mul((float3x3)bucketLocalToWorld, p.velocity);
+
+            float flowFactor = 1.0f - saturate(holeDist / holeRadius);
+
+            p.velocity =        worldVel +        bucketVelocity +        worldDown * (1.5f + flowFactor * 2.0f);
+
+            p.isLeaked = 1;
+        }}
+    else if (p.isLeaked == 1)
+{
+    float3 airDragForce = -p.velocity * airDragCoefficient;
+
+    // جذب الجزيئات للخيط الرئيسي
+    float3 streamForce = float3(0,0,0);
+
+    float centerX = holeLocalPos.x;
+    float centerZ = holeLocalPos.z;
+
+    streamForce.x = (centerX - p.position.x) * 3.0f;
+    streamForce.z = (centerZ - p.position.z) * 3.0f;
+
+    p.velocity += (gravity + airDragForce + streamForce) * dt;
+
+    p.position += p.velocity * dt;
+
+        float groundY = -5.0;
+
+        if (p.position.y < groundY)
+{
+    p.position.y = groundY;
+
+    p.velocity.x *= 0.95f;
+p.velocity.z *= 0.95f;
+p.velocity.y = 0.0f;
+}
+    }
+
+    particlesBuffer[id.x] = p;
+}

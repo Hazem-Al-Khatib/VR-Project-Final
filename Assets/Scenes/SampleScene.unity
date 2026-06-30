@@ -145,7 +145,7 @@ Transform:
   m_GameObject: {fileID: 51290910}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: -0.06, z: 0}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -158,23 +158,26 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 51290910}
-  m_Enabled: 0
+  m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 2ab77788445b3c04b810985816d00e12, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::CustomFluidParticles
-  fluidComputeShader: {fileID: 7200000, guid: ab81bca8e21f24a49abf052c4a39f9d8, type: 3}
-  maxParticles: 5000
+  maxParticles: 1000
   particleRadius: 0.1
   particleMesh: {fileID: 10207, guid: 0000000000000000e000000000000000, type: 0}
   paintMaterial: {fileID: 2100000, guid: 6620a79d7e935514a95253aa4c3aac9d, type: 2}
   innerRadius: 0.89
   bucketFloorY: -1
   bucketTopY: 1
-  holeLocalPosition: {x: 0, y: -1, z: 0}
-  holeRadiusSize: 0.35
+  holeLocalPos: {x: 0, y: -0.45, z: 0}
+  holeRadiusSize: 0.01
   airDragCoefficient: 0.15
   fluidViscosity: 1.5
+  fluidComputeShader: {fileID: 7200000, guid: 2ccf8c302ae4cf544b8fc8f3a5ec9607, type: 3}
+  canvasTransform: {fileID: 1714173140}
+  canvasWidth: 5
+  canvasHeight: 5
   debugLogInterval: 2
 --- !u!1 &330585543
 GameObject:
@@ -3434,6 +3437,10 @@ MonoBehaviour:
   pendulumBucket: {fileID: 548526219}
   bucketAttachmentPoint: {fileID: 1438304078}
   anchorHeightAboveBucket: 17
+  materialPreset: 0
+  cottonTexture: {fileID: 0}
+  steelTexture: {fileID: 0}
+  rubberTexture: {fileID: 0}
   ropeTexture: {fileID: 2800000, guid: 00208ec941c68ef488449b369454b306, type: 3}
   textureTiling: 17.3
   ropeWidth: 0.12
@@ -24610,7 +24617,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::BucketController
   connectedRope: {fileID: 1347837880}
-  fluidSystem: {fileID: 0}
+  fluidSystem: {fileID: 51290912}
   bucketHandle: {fileID: 341052473}
   bucketMass: 1.5
   angularDamping: 0.05
@@ -24749,6 +24756,20 @@ MonoBehaviour:
   texHeight: 1023
   tex: {fileID: 0}
   rend: {fileID: 0}
+  surfaceType: 0
+  canvasSize: {x: 10, y: 6}
+  isVertical: 0
+  canPaint: 1
+  textureRoughness: 0.5
+  slopeAngle: 0
+  brushColor:
+    serializedVersion: 2
+    rgba: 4278190080
+  brushSize: 10
+  canvasTexture: {fileID: 0}
+  woodTexture: {fileID: 0}
+  metalTexture: {fileID: 0}
+  paperTexture: {fileID: 0}
 --- !u!43 &1929900396
 Mesh:
   m_ObjectHideFlags: 0
